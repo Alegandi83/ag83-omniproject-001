@@ -6,6 +6,18 @@ Dashboard Streamlit + Plotly per il dominio **Retail**, deployata come Databrick
 L'app genera in memoria un **dataset sintetico deterministico** (seed fisso): 12 mesi di
 vendite giornaliere per 8 negozi in 4 regioni (Nord, Centro, Sud, Isole), 5 categorie e 16
 prodotti, con unità, scontrini, fatturato, costo, margine e giacenze di magazzino.
+
+Il generatore (`data.generate_sales`) combina stagionalità settimanale (weekend +35%), annuale
+(±15%) e dicembre (+25%) con due caratteristiche per prodotto, entrambe derivate dal seed:
+- **popolarità** Zipf-Mandelbrot, `peso = 1 / (rango + 3)^2.2` (ranghi permutati, media 1), così
+  il fatturato è concentrato su una minoranza di prodotti (il primo vale ~30%);
+- **volatilità settimanale**: shock lognormale a media 1 per (settimana, prodotto), comune a tutti
+  i negozi, con σ da 0,05 (stabile) a 1,25 (erratico/promozionale, shock limitato a 4×). I livelli
+  di σ sono assegnati in base al rango di popolarità con un rumore casuale, quindi i best seller
+  tendono a essere più stabili.
+
+Con il seed di default l'ABC/XYZ sull'intero dataset produce **6 A / 6 B / 4 C** e
+**8 X / 5 Y / 3 Z** (soglie di default); un test ne impedisce la regressione.
 Non richiede SQL warehouse, Unity Catalog né permessi aggiuntivi.
 
 ## Pagine
@@ -53,18 +65,26 @@ Previsione giornaliera per **prodotto × negozio** su un orizzonte di 7–28 gio
   della soglia: c'è sempre almeno un prodotto A). Fatturato nullo → C.
 - **XYZ** per variabilità: coefficiente di variazione (dev. std. di popolazione / media)
   delle unità **settimanali** (lun–dom). Le settimane parziali ai bordi del periodo sono escluse;
-  servono almeno 2 settimane complete. Default X ≤ 0,10, Y ≤ 0,25, Z oltre (configurabili; le
-  soglie sono basse perché i dati sintetici aggregati sono molto regolari). Domanda nulla → Z.
+  servono almeno 2 settimane complete. Default X ≤ 0,5, Y ≤ 1,0, Z oltre (configurabili).
+  Domanda nulla → Z.
 - **UI:** grafico di Pareto (barre quota % + linea cumulata %, stesso asse in %), matrice 3×3
   ABC/XYZ (numero prodotti e fatturato), tabella prodotti con classe e azione consigliata,
   export CSV.
 
 ### 🔍 Confronto periodi & anomalie
-- **Confronto:** periodo selezionato vs periodo immediatamente precedente di pari durata
-  (es. 11–20 mar vs 1–10 mar). KPI con delta (`st.metric`): fatturato, unità, scontrino medio
+- **Finestra di confronto** (controllo nella pagina, i filtri condivisi non cambiano):
+  - *Intero periodo selezionato vs precedente*: periodo selezionato vs periodo immediatamente
+    precedente di pari durata (es. 11–20 mar vs 1–10 mar);
+  - *Ultimi N giorni vs N precedenti* (N default 28): gli ultimi N giorni che terminano alla fine
+    del periodo selezionato (o dei dati disponibili) vs gli N giorni subito prima; con un periodo
+    selezionato più corto di N le finestre possono estendersi prima dell'inizio del periodo.
+  - **Fallback:** se con la prima opzione il periodo precedente non è coperto (del tutto o in
+    parte) dallo storico, ad esempio con il filtro di default sull'intero anno, la pagina usa
+    automaticamente *ultimi N giorni vs N precedenti* e lo spiega con un messaggio
+    (`analytics.comparison_windows`).
+- **Confronto:** KPI con delta (`st.metric`): fatturato, unità, scontrino medio
   (Δ assoluto e %), margine % (Δ in punti percentuali). Tabelle delta per negozio e per
-  categoria. Se il periodo precedente è fuori dallo storico (es. intero anno selezionato)
-  viene mostrato un avviso.
+  categoria. Le finestre effettivamente usate sono indicate sotto il controllo.
 - **Anomalie** sul fatturato giornaliero: baseline = media mobile dei *w* giorni **precedenti**
   (default 14, il punto non influenza la propria soglia), banda `media ± k·σ` (k default 2,5,
   configurabile). I primi *w* giorni non sono valutati. Anomalie evidenziate sul grafico
@@ -89,9 +109,9 @@ Previsione giornaliera per **prodotto × negozio** su un orizzonte di 7–28 gio
 
 ## Limiti noti
 
-- Dati sintetici: il generatore usa volumi inversamente proporzionali al prezzo, quindi il
-  fatturato per prodotto è quasi uniforme (~6% ciascuno) e l'ABC con soglie 80/95 risulta
-  "piatto" (nessun prodotto C sul totale). Le soglie sono configurabili.
+- Dati sintetici: popolarità e volatilità sono parametri del generatore (`POPULARITY_*`,
+  `VOLATILITY_TIERS` in `data.py`), non stime da dati reali. La sezione anomalie analizza sempre
+  l'intero periodo selezionato, indipendentemente dalla finestra di confronto.
 - La giacenza è uno snapshot unico (fine anno) anche se il periodo filtrato termina prima.
 
 ## Esecuzione locale
