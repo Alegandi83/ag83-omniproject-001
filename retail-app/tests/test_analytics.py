@@ -178,12 +178,15 @@ def test_xyz_classification():
          [("X1", stable), ("Y1", medium), ("Z1", erratic), ("Z0", zero)]],
         ignore_index=True,
     )
-    xyz = analytics.xyz_classification(df).set_index("product")
+    xyz = analytics.xyz_classification(df, x_threshold=0.10, y_threshold=0.25).set_index("product")
     assert xyz.loc["X1", "cv"] == pytest.approx(0)
     assert xyz.loc["Y1", "cv"] == pytest.approx(0.2)
     assert xyz.loc["Z1", "cv"] == pytest.approx(np.sqrt(3))
     assert np.isinf(xyz.loc["Z0", "cv"])
     assert xyz["xyz"].to_dict() == {"X1": "X", "Y1": "Y", "Z1": "Z", "Z0": "Z"}
+    # default thresholds X <= 0.5, Y <= 1.0
+    default = analytics.xyz_classification(df).set_index("product")["xyz"].to_dict()
+    assert default == {"X1": "X", "Y1": "X", "Z1": "Z", "Z0": "Z"}
     loose = analytics.xyz_classification(df, x_threshold=0.2, y_threshold=2.0).set_index("product")
     assert loose.loc["Y1", "xyz"] == "X" and loose.loc["Z1", "xyz"] == "Y"
     # Insufficient history (< 2 complete weeks) -> no class
@@ -206,6 +209,53 @@ def test_abc_xyz_table_and_matrix(sales):
 
 
 # ---------------- period comparison ----------------
+def test_default_dataset_abc_xyz_spread():
+    """The synthetic data must produce every ABC and XYZ class with default thresholds."""
+    table = analytics.abc_xyz(data.generate_sales())
+    abc = table["abc"].value_counts()
+    xyz = table["xyz"].value_counts()
+    assert set(abc.index) == set("ABC") and set(xyz.index) == set("XYZ")
+    assert abc["A"] < len(table) / 2  # A is a minority of products
+    assert abc["C"] >= 2
+    assert table["share_pct"].max() < 50  # no single product dominates
+
+
+def test_last_n_days_windows():
+    cs, ce, ps, pe = analytics.last_n_days_windows("2026-12-31", 28)
+    assert (cs, ce) == (pd.Timestamp("2026-12-04"), pd.Timestamp("2026-12-31"))
+    assert (ps, pe) == (pd.Timestamp("2026-11-06"), pd.Timestamp("2026-12-03"))
+    assert (ce - cs).days + 1 == (pe - ps).days + 1 == 28
+    # end beyond the available data is capped at data_end
+    cs, ce, _, _ = analytics.last_n_days_windows("2027-02-01", 7, data_end="2026-12-31")
+    assert (cs, ce) == (pd.Timestamp("2026-12-25"), pd.Timestamp("2026-12-31"))
+    with pytest.raises(ValueError):
+        analytics.last_n_days_windows("2026-12-31", 0)
+
+
+def test_comparison_windows_full_and_fallback():
+    d0, d1 = "2026-01-01", "2026-12-31"
+    full = analytics.comparison_windows("2026-11-01", "2026-12-31", "full", 28, d0, d1)
+    assert not full.fell_back and full.mode == "full" and full.days == 61
+    assert (full.prev_start, full.prev_end) == (
+        pd.Timestamp("2026-09-01"), pd.Timestamp("2026-10-31")
+    )
+    # default filter (whole history): no previous data -> last 28 vs previous 28
+    fb = analytics.comparison_windows(d0, d1, "full", 28, d0, d1)
+    assert fb.fell_back and fb.fallback_reason == "no_previous_data"
+    assert fb.mode == "last_n" and fb.requested_mode == "full" and fb.days == 28
+    assert (fb.cur_start, fb.cur_end) == (pd.Timestamp("2026-12-04"), pd.Timestamp(d1))
+    assert fb.prev_end == fb.cur_start - pd.Timedelta(days=1)
+    # previous period only partly covered -> also falls back
+    part = analytics.comparison_windows("2026-03-01", "2026-06-30", "full", 14, d0, d1)
+    assert part.fallback_reason == "partial_previous_data" and part.days == 14
+    assert part.cur_end == pd.Timestamp("2026-06-30")
+    # explicit last_n never reports a fallback
+    ln = analytics.comparison_windows(d0, d1, "last_n", 7, d0, d1)
+    assert not ln.fell_back and ln.days == 7
+    with pytest.raises(ValueError):
+        analytics.comparison_windows(d0, d1, "bogus", 7, d0, d1)
+
+
 def test_previous_period():
     ps, pe = analytics.previous_period("2026-03-11", "2026-03-20")
     assert (ps, pe) == (pd.Timestamp("2026-03-01"), pd.Timestamp("2026-03-10"))

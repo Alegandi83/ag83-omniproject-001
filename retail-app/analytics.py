@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from statistics import NormalDist
 
 import numpy as np
@@ -207,7 +208,7 @@ def weekly_units(df: pd.DataFrame, by: str = "product", complete_weeks_only: boo
 
 
 def xyz_classification(
-    df: pd.DataFrame, x_threshold: float = 0.10, y_threshold: float = 0.25, by: str = "product"
+    df: pd.DataFrame, x_threshold: float = 0.5, y_threshold: float = 1.0, by: str = "product"
 ) -> pd.DataFrame:
     """XYZ by coefficient of variation (population std / mean) of weekly units.
 
@@ -238,8 +239,8 @@ def abc_xyz(
     df: pd.DataFrame,
     a_threshold: float = 80.0,
     b_threshold: float = 95.0,
-    x_threshold: float = 0.10,
-    y_threshold: float = 0.25,
+    x_threshold: float = 0.5,
+    y_threshold: float = 1.0,
 ) -> pd.DataFrame:
     """Product table with ABC, XYZ, combined class and recommended action."""
     abc = abc_classification(df, a_threshold, b_threshold)
@@ -270,6 +271,71 @@ def previous_period(start, end) -> tuple[pd.Timestamp, pd.Timestamp]:
         raise ValueError("end must be >= start")
     prev_end = start - pd.Timedelta(days=1)
     return prev_end - (end - start), prev_end
+
+
+COMPARE_FULL = "full"
+COMPARE_LAST_N = "last_n"
+
+
+@dataclass(frozen=True)
+class ComparisonWindows:
+    """Current and previous windows (inclusive) actually used for a comparison."""
+
+    cur_start: pd.Timestamp
+    cur_end: pd.Timestamp
+    prev_start: pd.Timestamp
+    prev_end: pd.Timestamp
+    mode: str
+    requested_mode: str
+    fallback_reason: str | None = None  # "no_previous_data" | "partial_previous_data"
+
+    @property
+    def fell_back(self) -> bool:
+        return self.fallback_reason is not None
+
+    @property
+    def days(self) -> int:
+        return (self.cur_end - self.cur_start).days + 1
+
+
+def last_n_days_windows(end, n_days: int, data_end=None):
+    """Last `n_days` ending at min(end, data_end) and the `n_days` just before."""
+    if n_days < 1:
+        raise ValueError("n_days must be >= 1")
+    cur_end = pd.Timestamp(end)
+    if data_end is not None:
+        cur_end = min(cur_end, pd.Timestamp(data_end))
+    cur_start = cur_end - pd.Timedelta(days=n_days - 1)
+    prev_start, prev_end = previous_period(cur_start, cur_end)
+    return cur_start, cur_end, prev_start, prev_end
+
+
+def comparison_windows(
+    start, end, mode: str, n_days: int, data_start, data_end
+) -> ComparisonWindows:
+    """Resolve the comparison windows for the selected period.
+
+    * COMPARE_FULL: whole selected period vs the preceding period of equal
+      length. If that previous period is not fully covered by the available
+      data (`data_start`..`data_end`), fall back to COMPARE_LAST_N and record
+      why ("no_previous_data" if it is entirely before `data_start`,
+      "partial_previous_data" otherwise).
+    * COMPARE_LAST_N: last `n_days` ending at the end of the selected period
+      (capped at `data_end`) vs the `n_days` just before.
+    """
+    if mode not in (COMPARE_FULL, COMPARE_LAST_N):
+        raise ValueError(f"unknown mode {mode!r}")
+    data_start, data_end = pd.Timestamp(data_start), pd.Timestamp(data_end)
+    if mode == COMPARE_FULL:
+        cur_start, cur_end = pd.Timestamp(start), min(pd.Timestamp(end), data_end)
+        prev_start, prev_end = previous_period(cur_start, cur_end)
+        if prev_start >= data_start:
+            return ComparisonWindows(cur_start, cur_end, prev_start, prev_end, mode, mode)
+        reason = "no_previous_data" if prev_end < data_start else "partial_previous_data"
+    else:
+        reason = None
+    windows = last_n_days_windows(end, n_days, data_end)
+    return ComparisonWindows(*windows, COMPARE_LAST_N, mode, reason)
 
 
 def _pct_delta(cur, prev):

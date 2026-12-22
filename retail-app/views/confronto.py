@@ -12,32 +12,62 @@ f = common.current_filters()
 
 st.title("🔍 Confronto periodi & anomalie")
 
-prev_start, prev_end = analytics.previous_period(f.start, f.end)
-st.caption(
-    f"{common.period_caption(f)} vs periodo precedente: "
-    f"{prev_start:%d/%m/%Y} – {prev_end:%d/%m/%Y}"
-)
+st.caption(common.period_caption(f))
 
 st.sidebar.subheader("Anomalie")
 window = st.sidebar.slider("Finestra media mobile (giorni)", 7, 56, 14)
 k = st.sidebar.slider("Soglia k (deviazioni standard)", 1.0, 5.0, 2.5, step=0.5)
 
-cur = f.apply(sales)
+cur = f.apply(sales)  # whole selected period (used by the anomaly section)
 if cur.empty:
     st.warning("Nessun dato per i filtri selezionati.")
     st.stop()
-prev = common.Filters(
-    prev_start.date(), prev_end.date(), f.regions, f.stores, f.categories
-).apply(sales)
 
 # ---------------- KPI comparison ----------------
 st.subheader("Confronto KPI")
+MODES = {
+    analytics.COMPARE_FULL: "Intero periodo selezionato vs precedente",
+    analytics.COMPARE_LAST_N: "Ultimi N giorni vs N precedenti",
+}
+mc, nc = st.columns([3, 1])
+mode = mc.radio(
+    "Finestra di confronto", list(MODES), format_func=MODES.get, horizontal=True
+)
+n_days = nc.number_input("N giorni", min_value=7, max_value=182, value=28, step=7)
+win = analytics.comparison_windows(
+    f.start, f.end, mode, int(n_days), sales["date"].min(), sales["date"].max()
+)
+if win.fell_back:
+    why = (
+        "non ci sono dati per il periodo precedente di pari durata"
+        if win.fallback_reason == "no_previous_data"
+        else "il periodo precedente di pari durata è disponibile solo in parte"
+    )
+    st.info(
+        f"Confronto sull'intero periodo non disponibile: {why} (lo storico inizia il "
+        f"{sales['date'].min():%d/%m/%Y}). Uso gli ultimi {win.days} giorni vs i "
+        f"{win.days} precedenti."
+    )
+st.caption(
+    f"Periodo corrente: {win.cur_start:%d/%m/%Y} – {win.cur_end:%d/%m/%Y} · "
+    f"periodo precedente: {win.prev_start:%d/%m/%Y} – {win.prev_end:%d/%m/%Y}"
+)
+
+
+def _window(start, end):
+    return common.Filters(
+        start.date(), end.date(), f.regions, f.stores, f.categories
+    ).apply(sales)
+
+
+cmp_cur = _window(win.cur_start, win.cur_end)
+prev = _window(win.prev_start, win.prev_end)
 if prev.empty:
     st.info(
         "Nessun dato per il periodo precedente (fuori dallo storico disponibile): "
-        "riduci l'intervallo date per abilitare il confronto."
+        "riduci N o l'intervallo date per abilitare il confronto."
     )
-cmp = analytics.compare_periods(cur, prev)
+cmp = analytics.compare_periods(cmp_cur, prev)
 has_prev = not prev.empty
 
 
@@ -77,10 +107,10 @@ if has_prev:
     }
     left, right = st.columns(2)
     left.markdown("**Per negozio**")
-    left.dataframe(analytics.compare_by(cur, prev, "store"), hide_index=True,
+    left.dataframe(analytics.compare_by(cmp_cur, prev, "store"), hide_index=True,
                    column_config={"store": "Negozio", **cfg})
     right.markdown("**Per categoria**")
-    right.dataframe(analytics.compare_by(cur, prev, "category"), hide_index=True,
+    right.dataframe(analytics.compare_by(cmp_cur, prev, "category"), hide_index=True,
                     column_config={"category": "Categoria", **cfg})
 
 # ---------------- Anomalies ----------------

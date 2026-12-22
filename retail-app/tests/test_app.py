@@ -49,3 +49,23 @@ def test_comparison_with_previous_period_data():
     assert len(at.metric) == 4
     assert all(m.delta for m in at.metric)
     assert len(at.dataframe) >= 2
+
+
+def test_comparison_default_filters_falls_back_to_last_n_days():
+    at = _app().run()
+    at.switch_page("views/confronto.py").run()
+    assert not at.exception, at.exception
+    assert any("Uso gli ultimi 28 giorni" in i.value for i in at.info)
+    assert len(at.metric) == 4 and all(m.delta for m in at.metric)
+    assert len(at.dataframe) >= 2
+
+
+def test_comparison_last_n_mode_selectable():
+    at = _app().run()
+    at.switch_page("views/confronto.py").run()
+    radio = next(r for r in at.radio if r.label == "Finestra di confronto")
+    radio.set_value("last_n").run()
+    at.number_input[0].set_value(14).run()
+    assert not at.exception, at.exception
+    assert not any("Uso gli ultimi" in i.value for i in at.info)
+    assert any("Periodo corrente: 18/12/2026 – 31/12/2026" in c.value for c in at.caption)

@@ -19,7 +19,7 @@ a_thr, b_thr = st.sidebar.slider(
     help="A fino alla prima soglia, B fino alla seconda, C oltre.",
 )
 x_thr, y_thr = st.sidebar.slider(
-    "Soglie XYZ (CV unità settimanali)", 0.0, 1.0, (0.10, 0.25), step=0.01,
+    "Soglie XYZ (CV unità settimanali)", 0.0, 2.0, (0.5, 1.0), step=0.05,
     help="X se CV ≤ prima soglia, Y se ≤ seconda, Z oltre.",
 )
 
