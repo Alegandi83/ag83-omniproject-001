@@ -54,6 +54,21 @@ PRODUCTS = {
     ],
 }
 
+# Product popularity follows a Zipf-Mandelbrot law,
+# weight = 1 / (rank + POPULARITY_OFFSET) ** POPULARITY_EXPONENT, with ranks shuffled
+# by the seed, so revenue is concentrated on a minority of products.
+POPULARITY_OFFSET = 3.0
+POPULARITY_EXPONENT = 2.2
+# Weekly demand volatility tiers (sigma of a mean-1 lognormal weekly shock shared by
+# all stores), one per product: stable, variable and erratic/promotional. Tiers are
+# assigned by a jittered popularity rank, so best sellers tend to be steadier.
+VOLATILITY_TIERS = (
+    0.05, 0.08, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35,
+    0.55, 0.65, 0.75, 0.85, 0.95, 1.05, 1.15, 1.25,
+)
+VOLATILITY_RANK_JITTER = 6.0
+MAX_WEEKLY_SHOCK = 4.0
+
 SALES_COLUMNS = [
     "date", "store", "region", "category", "product",
     "units", "transactions", "revenue", "cost", "margin",
@@ -63,7 +78,13 @@ SALES_COLUMNS = [
 def generate_sales(
     seed: int = DEFAULT_SEED, start: str = DEFAULT_START, days: int = DEFAULT_DAYS
 ) -> pd.DataFrame:
-    """Daily sales per store x product with weekly/annual seasonality."""
+    """Daily sales per store x product with weekly/annual seasonality.
+
+    Each product has a popularity weight (Zipf-Mandelbrot, mean 1) and a weekly
+    volatility: a mean-1 lognormal shock per (calendar week, product) with a
+    product-specific sigma drawn from VOLATILITY_TIERS (capped at
+    MAX_WEEKLY_SHOCK). Deterministic for a given seed.
+    """
     rng = np.random.default_rng(seed)
     dates = pd.date_range(start, periods=days, freq="D")
     products = [
@@ -76,6 +97,13 @@ def generate_sales(
     n_d, n_s, n_p = len(dates), len(stores), len(products)
     store_factor = rng.uniform(0.7, 1.4, size=n_s)
     base_units = np.array([max(2.0, 120.0 / p[2]) for p in products])
+    ranks = rng.permutation(n_p) + 1
+    popularity = 1.0 / (ranks + POPULARITY_OFFSET) ** POPULARITY_EXPONENT
+    popularity /= popularity.mean()
+    tiers = np.resize(np.sort(np.array(VOLATILITY_TIERS)), n_p)
+    jittered = ranks + rng.uniform(0, VOLATILITY_RANK_JITTER, size=n_p)
+    sigma = np.empty(n_p)
+    sigma[np.argsort(jittered)] = np.sort(tiers)
 
     dow = dates.day_of_week.to_numpy()
     weekly = np.where(dow >= 5, 1.35, 1.0)
@@ -84,10 +112,15 @@ def generate_sales(
     december = np.where(dates.month.to_numpy() == 12, 1.25, 1.0)
     day_factor = weekly * annual * december
 
+    week_id = (np.arange(n_d) + dow[0]) // 7  # Mon-Sun calendar weeks
+    z = rng.standard_normal((week_id[-1] + 1, n_p))
+    shock = np.minimum(np.exp(sigma * z - sigma**2 / 2), MAX_WEEKLY_SHOCK)[week_id]
+
     lam = (
         day_factor[:, None, None]
         * store_factor[None, :, None]
-        * base_units[None, None, :]
+        * (base_units * popularity)[None, None, :]
+        * shock[:, None, :]
     )
     units = rng.poisson(lam)
     discount = rng.uniform(0.9, 1.0, size=units.shape)

@@ -1,0 +1,2 @@
+# Treat app modules (data, analytics, common) as first-party for import sorting.
+src = ["."]
